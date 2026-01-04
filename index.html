@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SCARFACE TRADES - Hyper Scalp</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script type="importmap">
+    {
+        "imports": {
+            "react": "https://esm.sh/react@18.2.0",
+            "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+            "lucide-react": "https://esm.sh/lucide-react@0.263.1",
+            "firebase/app": "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js",
+            "firebase/auth": "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js",
+            "firebase/firestore": "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"
+        }
+    }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@400;600;800&display=swap');
+        
+        body { font-family: 'Inter', sans-serif; }
+        .font-mono { font-family: 'JetBrains Mono', monospace; }
+        
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #475569; }
+        
+        .glass-panel { 
+            background: rgba(15, 23, 42, 0.7); 
+            backdrop-filter: blur(12px); 
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.36);
+        }
+        
+        .glow-text { text-shadow: 0 0 10px rgba(255, 255, 255, 0.5); }
+        .glow-green { text-shadow: 0 0 15px rgba(74, 222, 128, 0.6); }
+        .glow-red { text-shadow: 0 0 15px rgba(248, 113, 113, 0.6); }
+        
+        .animate-spin-slow { animation: spin 8s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-[#020617] text-[#e2e8f0] overflow-x-hidden">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { initializeApp } from "firebase/app";
+        import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged } from "firebase/auth";
+        import { getFirestore, doc, setDoc, onSnapshot, collection } from "firebase/firestore";
+        import { 
+            LineChart, Activity, RefreshCw, History, Radar, 
+            LogOut, User, Lock, Mail, AlertCircle, Zap, Crosshair, 
+            BarChart2, TrendingUp, TrendingDown, Target, Shield, LayoutGrid, Layers, Filter, SkipForward, Globe, Flame
+        } from 'lucide-react';
+
+        // --- FIREBASE CONFIGURATION ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyBUEsTJzsHnZ_rMALWrVA5lQGzz2jGcq1M",
+            authDomain: "scarface-terminal-2nd.firebaseapp.com",
+            projectId: "scarface-terminal-2nd",
+            storageBucket: "scarface-terminal-2nd.firebasestorage.app",
+            messagingSenderId: "503693406368",
+            appId: "1:503693406368:web:8958d53e1be16c3e3499c5",
+            measurementId: "G-CRBG0S3CQ2"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = "scarface-terminal-2nd";
+
+        // --- BINANCE API HELPERS ---
+        
+        const fetchUSDTPairs = async () => {
+            try {
+                // Fetch 24hr ticker stats for ALL pairs to calculate volatility
+                const response = await fetch('https://api.binance.com/api/v3/ticker/24hr');
+                const data = await response.json();
+
+                // Filter for USDT pairs with decent volume (> 5M USDT) to ensure liquidity
+                // Sort by Volatility (High - Low range percentage)
+                const volatilePairs = data
+                    .filter(t => t.symbol.endsWith('USDT') && parseFloat(t.quoteVolume) > 5000000) 
+                    .map(t => ({
+                        symbol: t.symbol,
+                        // Calculate volatility: (High - Low) / Low
+                        volatility: (parseFloat(t.highPrice) - parseFloat(t.lowPrice)) / parseFloat(t.lowPrice)
+                    }))
+                    .sort((a, b) => b.volatility - a.volatility) // Sort descending (Highest volatility first)
+                    .slice(0, 100) // Take top 100 most volatile coins
+                    .map(t => t.symbol);
+
+                return volatilePairs.length > 0 ? volatilePairs : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "PEPEUSDT"];
+            } catch (error) {
+                console.error("Error fetching market pairs:", error);
+                return ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT"];
+            }
+        };
+
+        const fetchKlines = async (symbol, interval = '5m', limit = 100) => {
+            try {
+                const response = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`);
+                const data = await response.json();
+                if (!Array.isArray(data)) return [];
+                return data.map(d => ({
+                    time: d[0],
+                    open: parseFloat(d[1]),
+                    high: parseFloat(d[2]),
+                    low: parseFloat(d[3]),
+                    close: parseFloat(d[4]),
+                    volume: parseFloat(d[5])
+                }));
+            } catch (error) {
+                return [];
+            }
+        };
+
+        // --- INDICATORS ---
+        const calculateRSI = (closes, period = 14) => {
+            if (closes.length < period + 1) return 50;
+            let gains = 0, losses = 0;
+            for (let i = 1; i <= period; i++) {
+                const change = closes[i] - closes[i - 1];
+                if (change > 0) gains += change;
+                else losses -= change;
+            }
+            let avgGain = gains / period;
+            let avgLoss = losses / period;
+            for (let i = period + 1; i < closes.length; i++) {
+                const change = closes[i] - closes[i - 1];
+                const gain = change > 0 ? change : 0;
+                const loss = change < 0 ? -change : 0;
+                avgGain = ((avgGain * (period - 1)) + gain) / period;
+                avgLoss = ((avgLoss * (period - 1)) + loss) / period;
+            }
+            if (avgLoss === 0) return 100;
+            const rs = avgGain / avgLoss;
+            return 100 - (100 / (1 + rs));
+        };
+
+        const calculateEMA = (closes, period) => {
+            if (closes.length < period) return null;
+            const k = 2 / (period + 1);
+            let ema = closes[0];
+            for (let i = 1; i < closes.length; i++) {
+                ema = (closes[i] * k) + (ema * (1 - k));
+            }
+            return ema;
+        };
+
+        // --- NEW HYPER-ACTIVE STRATEGY ---
+        const analyzeSMC = (klines) => {
+            if (!klines || klines.length < 55) return null;
+
+            const closes = klines.map(k => k.close);
+            const currentPrice = closes[closes.length - 1];
+            
+            // USE FASTER EMA (50) FOR MORE SIGNALS
+            const ema50 = calculateEMA(closes, 50);
+            if (!ema50) return null; 
+
+            const rsi = calculateRSI(closes);
+
+            // Use the last COMPLETED candle for analysis to confirm the move
+            const lastCandle = klines[klines.length - 2]; 
+            const cOpen = lastCandle.open;
+            const cClose = lastCandle.close;
+            const cHigh = lastCandle.high;
+            const cLow = lastCandle.low;
+            
+            const bodySize = Math.abs(cClose - cOpen);
+            const candleRange = cHigh - cLow;
+            // Check if candle has a decent body (not a doji)
+            const isStrongBody = bodySize > (candleRange * 0.4); 
+
+            // SCENARIO 1: AGGRESSIVE LONG
+            // Logic: Price > EMA 50 (Uptrend) AND RSI > 45 (Momentum) AND Strong Green Candle
+            if (cClose > ema50 && rsi > 45 && rsi < 80) {
+                if (cClose > cOpen && isStrongBody) {
+                    const stopLoss = cLow;
+                    const entry = currentPrice;
+                    const risk = entry - stopLoss;
+                    
+                    // Filter out extremely small candles to avoid noise
+                    if (risk > 0 && (risk / entry) > 0.0005) {
+                        return {
+                            action: 'LONG',
+                            details: `Market Order: Bullish Impulse`, // Changed text
+                            entry: entry,
+                            stopLoss: stopLoss,
+                            target: entry + (risk * 1.5),
+                            score: 8
+                        };
+                    }
+                }
+            }
+
+            // SCENARIO 2: AGGRESSIVE SHORT
+            // Logic: Price < EMA 50 (Downtrend) AND RSI < 55 (Momentum) AND Strong Red Candle
+            if (cClose < ema50 && rsi < 55 && rsi > 20) {
+                if (cClose < cOpen && isStrongBody) {
+                    const stopLoss = cHigh;
+                    const entry = currentPrice;
+                    const risk = stopLoss - entry;
+                    
+                    if (risk > 0 && (risk / entry) > 0.0005) {
+                        return {
+                            action: 'SHORT',
+                            details: `Market Order: Bearish Impulse`, // Changed text
+                            entry: entry,
+                            stopLoss: stopLoss,
+                            target: entry - (risk * 1.5),
+                            score: 8
+                        };
+                    }
+                }
+            }
+
+            return null;
+        };
+
+        // --- AUTH SCREEN (Same) ---
+        const AuthScreen = ({ onLogin }) => {
+            const [isLogin, setIsLogin] = useState(true);
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [error, setError] = useState('');
+            const [loading, setLoading] = useState(false);
+
+            const handleAuth = async (e) => {
+                e.preventDefault();
+                setLoading(true);
+                setError('');
+                try {
+                    if (isLogin) {
+                        await signInWithEmailAndPassword(auth, email, password);
+                    } else {
+                        await createUserWithEmailAndPassword(auth, email, password);
+                    }
+                } catch (err) {
+                    setError(err.message.replace('Firebase: ', '').replace('auth/', ''));
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen flex items-center justify-center bg-[#020617] p-4 relative overflow-hidden">
+                    <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-red-600/10 rounded-full blur-[100px]"></div>
+                    <div className="glass-panel w-full max-w-md p-8 rounded-3xl relative z-10 border border-slate-700/50">
+                        <div className="text-center mb-8">
+                            <div className="inline-flex items-center justify-center p-4 bg-gradient-to-br from-red-600 to-red-900 rounded-2xl shadow-xl shadow-red-900/30 mb-4">
+                                <Activity className="text-white w-8 h-8" />
+                            </div>
+                            <h1 className="text-2xl font-black text-white tracking-wider">SCARFACE<span className="text-red-500">TRADES</span></h1>
+                            <p className="text-slate-400 text-sm mt-2 font-mono">STRICT ENTRY TERMINAL</p>
+                        </div>
+                        {error && <div className="mb-6 p-4 bg-red-500/10 border border-red-500/20 text-red-200 text-xs rounded-xl flex items-center gap-3"><AlertCircle className="w-5 h-5 shrink-0"/><span>{error}</span></div>}
+                        <form onSubmit={handleAuth} className="space-y-4">
+                            <div className="space-y-1">
+                                <label className="text-xs font-bold text-slate-500 ml-1">EMAIL</label>
+                                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full bg-slate-900/50 border border-slate-700 rounded-xl py-3 px-4 text-white focus:outline-none focus:border-red-500 transition-all placeholder:text-slate-600" required />
+                            </div>
+                            <div className="space-y-1">
+                                <label className="text-xs font-bold text-slate-500 ml-1">PASSWORD</label>
+                                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full bg-slate-900/50 border border-slate-700 rounded-xl py-3 px-4 text-white focus:outline-none focus:border-red-500 transition-all placeholder:text-slate-600" required />
+                            </div>
+                            <button type="submit" disabled={loading} className="w-full bg-gradient-to-r from-red-600 to-red-700 hover:from-red-500 hover:to-red-600 text-white font-bold py-4 rounded-xl shadow-lg shadow-red-900/40 transition-all transform hover:scale-[1.02] flex justify-center items-center gap-2 mt-4">{loading ? <RefreshCw className="animate-spin w-5 h-5"/> : (isLogin ? 'ENTER TERMINAL' : 'CREATE ACCOUNT')}</button>
+                        </form>
+                        <div className="mt-6 text-center"><button onClick={() => setIsLogin(!isLogin)} className="text-slate-500 text-xs hover:text-white transition-colors">{isLogin ? "New Trader? Create ID" : "Already have ID? Login"}</button></div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- WIN RATE WIDGET ---
+        const WinRateWidget = ({ signals }) => {
+            const completed = signals.filter(s => s.status === 'COMPLETED');
+            const total = completed.length;
+            const wins = completed.filter(s => s.pnl > 0).length;
+            const winRate = total > 0 ? ((wins / total) * 100) : 0;
+            
+            let colorClass = "text-slate-400";
+            if (total > 0) {
+                if (winRate >= 70) colorClass = "text-green-400 glow-green"; 
+                else if (winRate >= 50) colorClass = "text-blue-400 glow-text";
+                else colorClass = "text-red-400 glow-red";
+            }
+
+            return (
+                <div className="glass-panel p-6 rounded-2xl relative overflow-hidden group border border-slate-700/50">
+                    <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity">
+                        <BarChart2 className="w-24 h-24 text-white" />
+                    </div>
+                    <div className="flex justify-between items-start mb-2">
+                        <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
+                            <Target className="w-4 h-4" /> Win Rate
+                        </h3>
+                        {winRate >= 70 && <span className="text-[10px] bg-green-500/20 text-green-400 px-2 py-0.5 rounded border border-green-500/30">ELITE</span>}
+                    </div>
+                    
+                    <div className="flex items-end gap-4">
+                        <div>
+                            <span className={`text-5xl font-black font-mono tracking-tighter ${colorClass}`}>
+                                {winRate.toFixed(1)}%
+                            </span>
+                        </div>
+                    </div>
+
+                    <div className="w-full bg-slate-800 h-1.5 rounded-full mt-4 overflow-hidden">
+                        <div 
+                            className={`h-full transition-all duration-1000 ease-out ${winRate >= 70 ? 'bg-gradient-to-r from-blue-500 to-green-500' : 'bg-gradient-to-r from-red-500 to-yellow-500'}`} 
+                            style={{ width: `${winRate}%` }}
+                        ></div>
+                    </div>
+                    <p className="text-[10px] text-slate-500 mt-2 font-mono text-center">HYPER-SCALP ACTIVE</p>
+                </div>
+            );
+        };
+
+        const Terminal = ({ user }) => {
+            const [signals, setSignals] = useState([]);
+            const [scanning, setScanning] = useState(false);
+            const [scanStatus, setScanStatus] = useState("INITIALIZING");
+            const [allPairs, setAllPairs] = useState([]);
+            const signalsRef = useRef([]);
+
+            // Load saved signals
+            useEffect(() => {
+                if (!user) return;
+                const signalsCollection = collection(db, 'artifacts', appId, 'users', user.uid, 'signals');
+                const unsub = onSnapshot(signalsCollection, (snapshot) => {
+                    const loadedSignals = snapshot.docs.map(doc => doc.data()).sort((a, b) => b.startTime - a.startTime);
+                    setSignals(loadedSignals);
+                    signalsRef.current = loadedSignals;
+                }, (error) => console.error(error));
+                return () => unsub();
+            }, [user]);
+
+            // Fetch All Pairs on Mount
+            useEffect(() => {
+                const loadPairs = async () => {
+                    setScanStatus("FETCHING MARKET DATA...");
+                    const pairs = await fetchUSDTPairs();
+                    setAllPairs(pairs);
+                    setScanStatus(`LOADED ${pairs.length} MARKETS`);
+                };
+                loadPairs();
+            }, []);
+
+            const saveSignal = async (signal) => {
+                if (!user) return;
+                try {
+                    await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'signals', signal.id), signal);
+                } catch (e) { console.error("Save failed", e); }
+            };
+
+            const skipSignal = async () => {
+                const activeSignal = signalsRef.current.find(s => s.status === 'ACTIVE' || s.status === 'PENDING');
+                if (!activeSignal || !user) return;
+                
+                const signalId = activeSignal.id;
+                
+                const skippedSignal = { ...activeSignal, status: 'SKIPPED', result: 'MANUAL SKIP', lastUpdate: Date.now() };
+                const newSignals = signalsRef.current.map(s => s.id === signalId ? skippedSignal : s);
+                
+                setSignals(newSignals);
+                signalsRef.current = newSignals;
+                
+                setScanStatus("SKIPPED. SEARCHING...");
+                setScanning(false);
+                
+                try {
+                    await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'signals', signalId), skippedSignal);
+                } catch (e) {
+                    console.error("Skip failed", e);
+                }
+            };
+
+            const runScan = async () => {
+                setScanning(true);
+                let localSignals = [...signalsRef.current];
+                const activeSignal = localSignals.find(s => s.status === 'ACTIVE' || s.status === 'PENDING');
+                
+                if (activeSignal) {
+                    setScanStatus(`MANAGING ${activeSignal.symbol}`);
+                    const klines = await fetchKlines(activeSignal.symbol, '5m', 2);
+                    
+                    const currentSignalState = signalsRef.current.find(s => s.id === activeSignal.id);
+                    if (currentSignalState && currentSignalState.status === 'SKIPPED') {
+                        setScanning(false);
+                        return; 
+                    }
+
+                    if (klines && klines.length > 0) {
+                        const currentPrice = klines[klines.length - 1].close;
+                        
+                        let pnl = activeSignal.type === 'LONG' 
+                            ? ((currentPrice - activeSignal.entry) / activeSignal.entry) * 100 
+                            : ((activeSignal.entry - currentPrice) / activeSignal.entry) * 100;
+
+                        let newStatus = activeSignal.status;
+                        let result = activeSignal.result;
+
+                        if (activeSignal.type === 'LONG') {
+                            if (currentPrice >= activeSignal.target) { newStatus = 'COMPLETED'; result = 'TP HIT'; }
+                            else if (currentPrice <= activeSignal.stopLoss) { newStatus = 'COMPLETED'; result = 'SL HIT'; }
+                            else { newStatus = 'ACTIVE'; } 
+                        } else {
+                            if (currentPrice <= activeSignal.target) { newStatus = 'COMPLETED'; result = 'TP HIT'; }
+                            else if (currentPrice >= activeSignal.stopLoss) { newStatus = 'COMPLETED'; result = 'SL HIT'; }
+                            else { newStatus = 'ACTIVE'; }
+                        }
+
+                        if (signalsRef.current.find(s => s.id === activeSignal.id)?.status === 'SKIPPED') return;
+
+                        if (newStatus !== activeSignal.status || Math.abs(currentPrice - activeSignal.currentPrice) > 0.0001) {
+                            const updatedSignal = { ...activeSignal, currentPrice, pnl, status: newStatus, result, lastUpdate: Date.now() };
+                            
+                            const currentSignals = [...signalsRef.current];
+                            const index = currentSignals.findIndex(s => s.id === activeSignal.id);
+                            if (index !== -1) {
+                                currentSignals[index] = updatedSignal;
+                                signalsRef.current = currentSignals;
+                                setSignals(currentSignals);
+                                saveSignal(updatedSignal);
+                            }
+                        }
+                    }
+                } else {
+                    setScanStatus("HUNTING SIGNALS...");
+                    
+                    const pairsToScan = allPairs.length > 0 ? allPairs : [];
+                    
+                    // INCREASED BATCH SIZE to 10 for faster finding
+                    for (let i = 0; i < 10; i++) { 
+                        if (pairsToScan.length === 0) break;
+                        const randomIndex = Math.floor(Math.random() * pairsToScan.length);
+                        const pair = pairsToScan[randomIndex];
+                        
+                        if (!scanning && i > 0) break;
+
+                        // Reduced delay for speed
+                        await new Promise(r => setTimeout(r, 20)); 
+                        
+                        // Limit 100 is enough for EMA50
+                        const klines = await fetchKlines(pair, '5m', 100);
+                        const analysis = analyzeSMC(klines);
+
+                        if (analysis && analysis.score >= 8) { 
+                            const lastTrade = localSignals.find(s => s.symbol === pair && (s.status === 'COMPLETED' || s.status === 'SKIPPED'));
+                            // Shorter cooldown
+                            const cooldown = lastTrade ? (Date.now() - lastTrade.lastUpdate) > 120000 : true;
+
+                            if (cooldown) {
+                                const newSignal = {
+                                    id: `${pair}-${Date.now()}`,
+                                    symbol: pair,
+                                    type: analysis.action,
+                                    entry: analysis.entry,
+                                    stopLoss: analysis.stopLoss,
+                                    target: analysis.target,
+                                    status: 'ACTIVE', // Changed from PENDING to ACTIVE for Immediate Market Order
+                                    result: null,
+                                    startTime: Date.now(),
+                                    details: analysis.details,
+                                    currentPrice: analysis.entry,
+                                    score: analysis.score,
+                                    pnl: 0,
+                                    timeframe: '5m'
+                                };
+                                
+                                const currentSignals = [...signalsRef.current];
+                                currentSignals.unshift(newSignal);
+                                signalsRef.current = currentSignals;
+                                setSignals(currentSignals);
+                                saveSignal(newSignal);
+                                setScanStatus(`MARKET ORDER: ${pair}`); // Updated status text
+                                
+                                setScanning(false);
+                                return; 
+                            }
+                        }
+                    }
+                }
+                setScanning(false);
+            };
+
+            useEffect(() => {
+                const interval = setInterval(runScan, 2000); // Faster Interval
+                return () => clearInterval(interval);
+            }, [allPairs]);
+
+            const activeSignal = signals.find(s => s.status === 'ACTIVE' || s.status === 'PENDING');
+            const historySignals = signals.filter(s => s.status === 'COMPLETED');
+
+            return (
+                <div className="min-h-screen bg-[#020617] pb-10">
+                    <nav className="w-full bg-slate-900/50 backdrop-blur-md border-b border-white/5 px-6 py-4 flex justify-between items-center sticky top-0 z-50">
+                        <div className="flex items-center space-x-3">
+                            <div className="bg-red-600/20 p-2 rounded-lg border border-red-500/20">
+                                <Activity className="text-red-500 w-5 h-5" />
+                            </div>
+                            <div>
+                                <h1 className="text-lg font-bold text-white tracking-wider leading-none">SCARFACE<span className="text-red-500">TRADES</span></h1>
+                                <p className="text-[10px] text-slate-500 font-mono mt-0.5">HYPER-SCALP v16.0 // ALWAYS ACTIVE</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-4">
+                             <div className="hidden md:flex items-center gap-2 text-[10px] text-slate-400 bg-slate-800 py-1.5 px-3 rounded-full border border-white/5">
+                                <User className="w-3 h-3" />
+                                <span className="max-w-[150px] truncate">{user.email}</span>
+                            </div>
+                            <button onClick={() => signOut(auth)} className="text-slate-400 hover:text-white transition-colors p-2 hover:bg-slate-800 rounded-full">
+                                <LogOut className="w-5 h-5" />
+                            </button>
+                        </div>
+                    </nav>
+
+                    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-8 mt-4">
+                        <div className="flex justify-between items-center bg-slate-900/50 p-4 rounded-xl border border-white/5">
+                            <div className="flex items-center gap-3">
+                                <div className={`w-2.5 h-2.5 rounded-full ${scanning ? 'bg-blue-500 animate-pulse' : 'bg-green-500'}`}></div>
+                                <div className="flex flex-col">
+                                    <span className="text-xs font-mono text-slate-300 tracking-wide font-bold">{scanning ? scanStatus : "SYSTEM STANDBY"}</span>
+                                    <span className="text-[10px] text-slate-500">SCANNING TOP {allPairs.length} VOLATILE PAIRS</span>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-4 text-xs text-slate-500">
+                                <span className="flex items-center gap-1"><Globe className="w-3 h-3 text-blue-400"/> HIGH VOLATILITY</span>
+                                <span className="flex items-center gap-1"><Flame className="w-3 h-3 text-red-500"/> HYPER MODE</span>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                            <div className="md:col-span-1">
+                                <WinRateWidget signals={signals} />
+                            </div>
+
+                            <div className="md:col-span-2">
+                                {activeSignal ? (
+                                    <div className="glass-panel p-0 rounded-2xl overflow-hidden border-l-4 border-l-blue-500 h-full relative group shadow-2xl shadow-blue-900/10">
+                                        <div className="absolute top-0 right-0 p-6 opacity-10 group-hover:opacity-20 transition-opacity">
+                                            <Activity className="w-40 h-40 text-blue-500" />
+                                        </div>
+                                        
+                                        <div className="bg-slate-800/80 p-6 border-b border-white/5 flex justify-between items-center relative z-10">
+                                            <div>
+                                                <div className="flex items-center gap-3">
+                                                    <h2 className="text-4xl font-black text-white tracking-tighter">{activeSignal.symbol}</h2>
+                                                    <span className={`px-3 py-1 rounded text-xs font-bold border ${activeSignal.type === 'LONG' ? 'bg-green-500/10 border-green-500/20 text-green-400' : 'bg-red-500/10 border-red-500/20 text-red-400'}`}>
+                                                        {activeSignal.type}
+                                                    </span>
+                                                </div>
+                                                <p className="text-slate-400 text-xs mt-2 flex items-center gap-2 font-mono">
+                                                    <Shield className="w-3 h-3 text-blue-400" /> {activeSignal.details}
+                                                </p>
+                                            </div>
+                                            <div className="text-right z-10 flex flex-col items-end gap-3">
+                                                <div>
+                                                    <p className="text-[10px] text-slate-400 font-mono mb-1 uppercase tracking-widest">Running PnL</p>
+                                                    <p className={`text-4xl font-mono font-bold tracking-tight ${activeSignal.pnl >= 0 ? 'text-green-400 glow-green' : 'text-red-400 glow-red'}`}>
+                                                        {activeSignal.pnl > 0 ? '+' : ''}{activeSignal.pnl.toFixed(2)}%
+                                                    </p>
+                                                </div>
+                                                <button 
+                                                    onClick={skipSignal}
+                                                    className="flex items-center gap-2 bg-slate-700/50 hover:bg-slate-700 text-slate-400 hover:text-white px-3 py-1.5 rounded text-[10px] font-bold transition-all border border-white/5 hover:border-white/10 uppercase tracking-wider"
+                                                >
+                                                    <SkipForward className="w-3 h-3" /> Skip Signal
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        <div className="p-6 grid grid-cols-3 gap-4 relative z-10">
+                                            <div className="bg-slate-900/60 p-4 rounded-xl border border-white/5 text-center hover:border-white/10 transition-colors">
+                                                <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Entry Price</span>
+                                                <div className="text-white font-mono text-xl mt-1">{activeSignal.entry.toFixed(4)}</div>
+                                            </div>
+                                            <div className="bg-slate-900/60 p-4 rounded-xl border border-red-500/10 text-center relative overflow-hidden">
+                                                <div className="absolute bottom-0 left-0 w-full h-0.5 bg-red-500/50"></div>
+                                                <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Stop Loss</span>
+                                                <div className="text-red-400 font-mono text-xl mt-1">{activeSignal.stopLoss.toFixed(4)}</div>
+                                            </div>
+                                            <div className="bg-slate-900/60 p-4 rounded-xl border border-green-500/10 text-center relative overflow-hidden">
+                                                <div className="absolute bottom-0 left-0 w-full h-0.5 bg-green-500/50"></div>
+                                                <span className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Target</span>
+                                                <div className="text-green-400 font-mono text-xl mt-1">{activeSignal.target.toFixed(4)}</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="glass-panel h-full rounded-2xl flex flex-col items-center justify-center p-8 text-center border-dashed border-2 border-slate-800">
+                                        <div className="relative mb-6">
+                                            <div className="absolute inset-0 bg-blue-500 blur-3xl opacity-5 rounded-full animate-pulse"></div>
+                                            <Radar className="w-16 h-16 text-slate-600 relative z-10 animate-spin-slow" />
+                                        </div>
+                                        <h3 className="text-xl font-bold text-slate-300">Scanning Top {allPairs.length} Movers</h3>
+                                        <p className="text-slate-500 text-sm mt-2 max-w-sm mx-auto">
+                                            Focusing on <span className="text-blue-400">High Volatility Assets</span> only. 
+                                            Looking for aggressive momentum shifts.
+                                        </p>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="glass-panel rounded-2xl overflow-hidden border border-slate-700/50">
+                            <div className="p-6 border-b border-white/5 flex items-center justify-between bg-slate-900/30">
+                                <div className="flex items-center gap-2">
+                                    <History className="w-5 h-5 text-slate-400" />
+                                    <h3 className="font-bold text-white">Trade History</h3>
+                                </div>
+                            </div>
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-sm text-slate-400">
+                                    <thead className="bg-slate-900/50 text-xs uppercase tracking-wider text-slate-500">
+                                        <tr>
+                                            <th className="p-4 font-medium">Time</th>
+                                            <th className="p-4 font-medium">Pair</th>
+                                            <th className="p-4 font-medium">Signal Type</th>
+                                            <th className="p-4 font-medium">Result</th>
+                                            <th className="p-4 font-medium text-right">PnL</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/50">
+                                        {historySignals.map(s => (
+                                            <tr key={s.id} className="hover:bg-slate-800/30 transition-colors">
+                                                <td className="p-4 font-mono text-xs">{new Date(s.startTime).toLocaleTimeString()}</td>
+                                                <td className="p-4 font-bold text-white">{s.symbol}</td>
+                                                <td className="p-4">
+                                                    <span className={`text-[10px] font-bold px-2 py-1 rounded border ${s.type === 'LONG' ? 'bg-green-900/20 border-green-500/20 text-green-400' : 'bg-red-900/20 border-red-500/20 text-red-400'}`}>
+                                                        {s.type}
+                                                    </span>
+                                                </td>
+                                                <td className="p-4">
+                                                    <span className={`font-bold text-xs ${s.result === 'TP HIT' ? 'text-green-400' : 'text-red-400'}`}>{s.result}</span>
+                                                </td>
+                                                <td className={`p-4 text-right font-mono font-bold ${s.pnl > 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                                    {s.pnl > 0 ? '+' : ''}{s.pnl.toFixed(2)}%
+                                                </td>
+                                            </tr>
+                                        ))}
+                                        {historySignals.length === 0 && (
+                                            <tr>
+                                                <td colSpan="5" className="p-12 text-center text-slate-600 italic">
+                                                    Waiting for first hyper scalp entry...
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(true);
+
+            useEffect(() => {
+                const unsubscribe = onAuthStateChanged(auth, (u) => {
+                    setUser(u);
+                    setLoading(false);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            if (loading) return (
+                <div className="h-screen flex flex-col items-center justify-center bg-[#020617] gap-4">
+                    <RefreshCw className="w-12 h-12 text-red-600 animate-spin" />
+                    <p className="text-slate-500 font-mono text-sm">LOADING STRICT ENTRY PROTOCOLS...</p>
+                </div>
+            );
+
+            if (!user) return <AuthScreen />;
+
+            return <Terminal user={user} />;
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
